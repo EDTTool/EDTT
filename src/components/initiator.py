@@ -100,26 +100,39 @@ class Initiator:
     """
         Check for Disconnect Complete Event...
     """
-    def __hasDisconnectCompleteEvent(self, idx, timeout):
+    def __hasDisconnectCompleteEvent(self, idx, timeout, expectedHandle=None):
 
         handle, reason = -1, -1;
 
         success, number_of_events = has_event(self.transport, idx, timeout);
 
-        while number_of_events > 0:
-            event = get_event(self.transport, idx, 200);
-            self.trace.trace(7, str(event));
-            if event.event == Events.BT_HCI_EVT_DISCONN_COMPLETE:
-                self.status, handle, reason = event.decode();
-                success = self.status == 0;
+        # The controller emits one Disconnect Complete per logical channel: the
+        # CIS handles first, then the ACL handle. Bound the extra drain by the
+        # caller's timeout so an expected handle that never arrives cannot
+        # extend the wait indefinitely while other events keep arriving.
+        drainBudget = timeout;
+
+        while success:
+            while number_of_events > 0:
+                event = get_event(self.transport, idx, 200);
+                self.trace.trace(7, str(event));
+                if event.event == Events.BT_HCI_EVT_DISCONN_COMPLETE:
+                    status, eventHandle, eventReason = event.decode();
+                    if expectedHandle is None or eventHandle == expectedHandle:
+                        self.status = status;
+                        handle, reason = eventHandle, eventReason;
+                        return status == 0, handle, reason;
+                    self.trace.trace(3, "Discarding Disconnect Complete for handle 0x%04X while waiting for handle 0x%04X" % (eventHandle, expectedHandle));
+                else:
+                    # When waiting for a disconnect event, we usually don't care about
+                    # other events. Discard them.
+                    self.trace.trace(3, "Warning: Discarding event before disconnect % s" % str(event));
+                number_of_events -= 1
+            if expectedHandle is None or drainBudget <= 0:
                 break
-            else:
-                # When waiting for a disconnect event, we usually don't care about 
-                # other events. Discard them.
-                self.trace.trace(3, "Warning: Discarding event before disconnect % s" % str(event));
-                success = False;
-            number_of_events -= 1
-        return success, handle, reason;
+            success, number_of_events = has_event(self.transport, idx, 200);
+            drainBudget -= 200;
+        return False, handle, reason;
 
     """
         Check for LE PHY Update Complete Event...
@@ -356,7 +369,7 @@ class Initiator:
                 Check for Disconnection Complete Event in initiator...
             """
             if self.checkPrematureDisconnect:
-                initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 200);
+                initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 200, self.handles[0]);
                 if initiatorDisconnected:
                     self.handles[0] = -1;
                     initiatorConnected = False;
@@ -383,12 +396,12 @@ class Initiator:
             Both initiator and peer can receive a Disconnection Complete Events...
         """
         if success:
-            initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 100 * int((99 + 10 * self.prevInterval * 1.25) / 100));
+            initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 100 * int((99 + 10 * self.prevInterval * 1.25) / 100), self.handles[0]);
             if initiatorDisconnected:
                 self.handles[0] = -1; self.reasons[0] = reason;
         
             if not self.peer is None:
-                peerDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.peer, 200);
+                peerDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.peer, 200, self.handles[1]);
                 if peerDisconnected:
                     self.handles[1] = -1; self.reasons[1] = reason;
             else:
