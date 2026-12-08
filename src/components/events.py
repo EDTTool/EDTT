@@ -202,7 +202,7 @@ class ErrorCodes(IntEnum):
 
 class Event:
 
-    __metaFormats__ = { MetaEvents.BT_HCI_EVT_LE_CONN_COMPLETE:            'LE Connection Complete Event for handle {1:d} status 0x{0:02X} role {2:d} from {3:s} interval {4:d} latency {5:d} timeout {6:d} accuracy {7:d}',
+    __metaFormats__ = { MetaEvents.BT_HCI_EVT_LE_CONN_COMPLETE:            'LE Connection Complete Event for handle {1:d} status 0x{0:02X} role {2:d} from {3!s} interval {4:d} latency {5:d} timeout {6:d} accuracy {7:d}',
                        MetaEvents.BT_HCI_EVT_LE_ADVERTISING_REPORT:        'LE Advertising Report Event event {0:d} from {1!s} with rssi {3:d} dBm.',
                        MetaEvents.BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE:      'LE Connection Update Complete Event for handle {1:d} status 0x{0:02X} interval {2:d} latency {3:d} timeout {4:d}',
                        MetaEvents.BT_HCI_EVT_LE_REMOTE_FEAT_COMPLETE:      'LE Read Remote Features Complete Event for handle {1:d} status 0x{0:02X} features 0x{2:016X}',

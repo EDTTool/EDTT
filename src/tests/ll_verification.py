@@ -8828,10 +8828,10 @@ def ll_cis_cen_bv_30_c(transport, upper_tester, lower_tester, trace):
         # 12. The IUT disconnects the ACL connection from the Lower Tester.
         success = initiator.disconnect(0x13) and success
 
-        # 13. If the table indicates that a CIS is not created this round, then the Upper Tester sends an
+        # 13. If the table indicates that a CIS is created this round, then the Upper Tester sends an
         #       HCI_LE_Remove_CIG command to the IUT with the CIG_ID set to the CIG_ID in step 8 and receives
         #       a successful HCI_Command_Complete event.
-        if not cis_created:
+        if cis_created:
             status, _ = le_remove_cig(transport, upper_tester, 0, 100)
             success = getCommandCompleteEvent(transport, upper_tester, trace) and status == 0x00 and success
 

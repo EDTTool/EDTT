@@ -100,26 +100,60 @@ class Initiator:
     """
         Check for Disconnect Complete Event...
     """
-    def __hasDisconnectCompleteEvent(self, idx, timeout):
+    def __hasDisconnectCompleteEvent(self, idx, timeout, expectedHandle=None):
 
         handle, reason = -1, -1;
 
-        success, number_of_events = has_event(self.transport, idx, timeout);
+        if timeout <= 0:
+            return False, handle, reason;
 
-        while number_of_events > 0:
-            event = get_event(self.transport, idx, 200);
-            self.trace.trace(7, str(event));
-            if event.event == Events.BT_HCI_EVT_DISCONN_COMPLETE:
-                self.status, handle, reason = event.decode();
-                success = self.status == 0;
-                break
-            else:
-                # When waiting for a disconnect event, we usually don't care about 
-                # other events. Discard them.
-                self.trace.trace(3, "Warning: Discarding event before disconnect % s" % str(event));
-                success = False;
-            number_of_events -= 1
-        return success, handle, reason;
+        # A controller may emit one Disconnect Complete per logical channel, CIS
+        # and ACL, in no defined order. Wait for the expected handle while
+        # discarding the others, bounded by a single deadline so that the
+        # additional polls and event reads cannot extend the caller's timeout.
+        deadline = self.transport.last_t + timeout * 1000;
+
+        while True:
+            remaining = int((deadline - self.transport.last_t) / 1000);
+
+            before = self.transport.last_t;
+            success, number_of_events = has_event(self.transport, idx, max(remaining, 0));
+            if not success:
+                if remaining <= 0:
+                    return False, handle, reason;
+                # has_event() only advances the simulation time in whole 100 ms
+                # steps, so a poll carrying less than that returns without
+                # waiting. Advance explicitly when the poll made no progress,
+                # otherwise this loop depends on the peer to move the clock.
+                # The next iteration still polls once at the deadline, so an
+                # event that arrived during this wait is not missed.
+                if self.transport.last_t == before:
+                    self.transport.wait(min(remaining, 100));
+                continue;
+
+            while number_of_events > 0:
+                # The deadline bounds how long to wait for events to arrive;
+                # reading one that has_event() already reported still gets the
+                # normal transport response timeout. EDTTT_bsim.recv() retries
+                # in 10 ms steps, so a timeout squeezed towards the deadline
+                # would give up before the response is read.
+                event = get_event(self.transport, idx, 200);
+                self.trace.trace(7, str(event));
+                if event.event == Events.BT_HCI_EVT_DISCONN_COMPLETE:
+                    status, eventHandle, eventReason = event.decode();
+                    if expectedHandle is None or eventHandle == expectedHandle:
+                        self.status = status;
+                        handle, reason = eventHandle, eventReason;
+                        return status == 0, handle, reason;
+                    self.trace.trace(3, "Discarding Disconnect Complete for handle 0x%04X while waiting for handle 0x%04X" % (eventHandle, expectedHandle));
+                else:
+                    # When waiting for a disconnect event, we usually don't care about
+                    # other events. Discard them.
+                    self.trace.trace(3, "Warning: Discarding event before disconnect % s" % str(event));
+                number_of_events -= 1
+            if expectedHandle is None:
+                break;
+        return False, handle, reason;
 
     """
         Check for LE PHY Update Complete Event...
@@ -356,7 +390,7 @@ class Initiator:
                 Check for Disconnection Complete Event in initiator...
             """
             if self.checkPrematureDisconnect:
-                initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 200);
+                initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 200, self.handles[0]);
                 if initiatorDisconnected:
                     self.handles[0] = -1;
                     initiatorConnected = False;
@@ -383,12 +417,12 @@ class Initiator:
             Both initiator and peer can receive a Disconnection Complete Events...
         """
         if success:
-            initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 100 * int((99 + 10 * self.prevInterval * 1.25) / 100));
+            initiatorDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.initiator, 100 * int((99 + 10 * self.prevInterval * 1.25) / 100), self.handles[0]);
             if initiatorDisconnected:
                 self.handles[0] = -1; self.reasons[0] = reason;
         
             if not self.peer is None:
-                peerDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.peer, 200);
+                peerDisconnected, handle, reason = self.__hasDisconnectCompleteEvent(self.peer, 200, self.handles[1]);
                 if peerDisconnected:
                     self.handles[1] = -1; self.reasons[1] = reason;
             else:
