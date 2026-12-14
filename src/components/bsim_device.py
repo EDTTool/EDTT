@@ -35,18 +35,27 @@ class BSimDevice:
     connected = False
     simulation_time = 0
 
-    command_queue = queue.Queue()
     worker_thread = None
 
-    def __init__(self, device_nbr, sim_id, TraceClass):
+    def __init__(self, device_nbr, sim_id, TraceClass, wake=None):
         self.Trace = TraceClass
 
         self.device_nbr = device_nbr
         self.sim_id = sim_id
+        self.wake = wake
+        self.command_queue = queue.Queue()
 
     def __process_commands(self):
         while self.connected:
-            command, args = self.command_queue.get()
+            if self.wake is None:
+                command, args = self.command_queue.get()
+            else:
+                try:
+                    command, args = self.command_queue.get_nowait()
+                except queue.Empty:
+                    self.__device_waitv2(TIME_NEVER)
+                    continue
+
             if (command == PB_MSG_DISCONNECT):
                 self.__device_disconnect()
             elif (command == PB_MSG_WAIT):
@@ -129,9 +138,16 @@ class BSimDevice:
             os.write(self.ff_dtp, msg)
             self.connected = False
 
-    def disconnect(self):
+    def request_disconnect(self):
         if self.connected:
             self.command_queue.put_nowait((PB_MSG_DISCONNECT, []))
+            if self.wake is not None:
+                self.wake(self.device_nbr)
+
+    def disconnect(self, requested=False):
+        if not requested:
+            self.request_disconnect()
+        if self.worker_thread is not None:
             self.worker_thread.join(1.0)
         self.cleanup()
 
@@ -192,6 +208,7 @@ class BSimDevice:
             header, = struct.unpack("=I", raw_header)
             if header == PB_MSG_DISCONNECT:
                 self.connected = False
+                return
             elif header != P2G4_MSG_TX_END:
                 raise Exception("Low level communication with PHY failed; Received invalid response %s" % header)
 
@@ -203,3 +220,5 @@ class BSimDevice:
         # Note: packet_data is expected to include CRC
         if self.connected:
             self.command_queue.put_nowait((P2G4_MSG_TX, [ch_idx, phy, aa, transmit_time, packet_data]))
+            if self.wake is not None:
+                self.wake(self.device_nbr)

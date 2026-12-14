@@ -61,6 +61,15 @@ the simulation time go ahead for `<time>`.
 
 ### The embedded device transport
 
+In event-driven mode, pass `--event-driven` to EDTT and
+`-edtt-wake-peer=<EDTT PHY device number>` to each simulated Zephyr device.
+Both endpoints send a PHY wake after writing to the FIFO. EDTT waits
+until the receive deadline and checks the FIFO when woken. The internal
+low-level device waits for a wake whenever its transmit queue is empty.
+Explicit waits requested by the test keep their original deadlines.
+
+#### Polling mode
+
 * When the app tries to read from the EDTT transport: it will try immediately
   * If there is enough data, it just returns it to the caller
   * If it does not have enough data yet, and the read was blocking,

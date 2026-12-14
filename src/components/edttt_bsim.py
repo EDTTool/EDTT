@@ -53,6 +53,8 @@ class EDTTT:
         parser.add_argument("--DontAutoTerminate", required=False, action='store_true', help="Do not terminate simulation when the test ends (by default it will)");
         parser.add_argument("--wakeable-waits", required=False, action='store_true', help="While waiting for data from a device, let the device end the wait early with a wake, "
                             "and wake a device after sending it data. Requires a Phy which supports the BabbleSim v2 wait API (PB_MSG_WAITV2)");
+        parser.add_argument("--event-driven", action='store_true',
+                            help="Wait until the receive deadline. Both peers must send wakes.")
         (args, discard) = parser.parse_known_args(pending_args)
 
         self.sim_id = args.sim_id;
@@ -60,12 +62,14 @@ class EDTTT:
         self.n_devices = args.number_of_devices;
         self.devices_numbers = args.devices_numbers;
         self.RxWait = int(args.RxWait)
-        self.wakeable_waits = args.wakeable_waits
+        self.event_driven = args.event_driven
+        self.wakeable_waits = args.wakeable_waits or self.event_driven
 
         if args.low_level_device:
             if not args.low_level_device_nbr:
                 raise Exception("--low-level-device-nbr is required when the BSim low level device is enabled")
-            self.low_level_device = BSimDevice(int(args.low_level_device_nbr), self.sim_id, TraceClass)
+            wake = self.__wake if self.event_driven else None
+            self.low_level_device = BSimDevice(args.low_level_device_nbr, self.sim_id, TraceClass, wake)
 
         if len(args.devices_numbers) < args.number_of_devices:
             raise Exception("--devices-numbers must have as many elements as configured with number-of-devices")
@@ -77,7 +81,7 @@ class EDTTT:
         self.FIFOnames = [["", ""] for i in range(0,args.number_of_devices)];
         
         if args.DontAutoTerminate:
-            self.autoterminate = false
+            self.autoterminate = False
 
     def connect(self):
         self.Trace.trace(3,"Connecting to EDTT Phy and devices");
@@ -200,17 +204,26 @@ class EDTTT:
                              "(most likely either file does not exist yet)");
 
     def __disconnect(self):
+        requested = self.Connected and self.event_driven and self.low_level_device is not None
+        if requested:
+            self.low_level_device.request_disconnect()
+
         if self.Connected:
-            self.Connected = False
             if self.autoterminate:
                 msg = struct.pack('=I', PB_MSG_TERMINATE)
                 self.Trace.trace(4,"Terminating simulation")
             else:
+                if self.event_driven:
+                    for i, device in enumerate(self.devices_numbers[:self.n_devices]):
+                        os.close(self.FIFOs[i][self.TO_DEVICE])
+                        self.FIFOs[i][self.TO_DEVICE] = 0
+                        self.__wake(device)
                 msg = struct.pack('=I', PB_MSG_DISCONNECT)
                 self.Trace.trace(4,"Disconnecting from Phy")
             self.__write_to_phy(msg);
+            self.Connected = False
         if self.low_level_device:
-            self.low_level_device.disconnect()
+            self.low_level_device.disconnect(requested=requested)
 
     def close(self):
         self.__disconnect();
@@ -296,7 +309,9 @@ class EDTTT:
         if ( number_bytes == 0 ):
           return b""
 
-        timeout = to*1000 + self.last_t;
+        timeout = to * 1000 + self.last_t
+        if self.event_driven:
+            timeout = int(timeout)
         
         self.Trace.trace(8, "Recv of %iB from dev %d, timeout %i ms"% (number_bytes, idx, to) )
 
@@ -305,18 +320,20 @@ class EDTTT:
         pending_to_read = number_bytes
         readsofar = 0
         packet = b""
-        while self.last_t < timeout:
+        while self.last_t < timeout or (self.event_driven and self.last_t == timeout):
             segment = self.__read_from_device(idx, pending_to_read)
             packet += segment
             nread = len(segment)
             readsofar += nread
             pending_to_read -= nread;
-            if pending_to_read > 0: #we need to wait a bit
+            if pending_to_read == 0 or self.last_t == timeout:
+                break
+            if self.event_driven:
+                self.wait_until_t(timeout, wakeable=True)
+            else:
                 self.Trace.trace(6, "During recv of %iB from dev %d, pending %i, Waiting for %s us"%
                                   (number_bytes, idx, pending_to_read, str(self.RxWait)) )
                 self.wait(self.RxWait/1000, self.wakeable_waits)
-            else:
-                break 
 
         if pending_to_read != 0:
             self.Trace.trace(2, "Attempt to recv from dev %d, but only read %i out of %i bytes"%(idx, readsofar, number_bytes))
@@ -344,11 +361,11 @@ class EDTTT:
 
         self.Trace.trace(8, "Waiting until %d"%end_of_wait)
 
-        if self.low_level_device:
+        if self.low_level_device and not self.event_driven:
             self.low_level_device.wait(end_of_wait, wakeable)
 
         if self.Connected:
-            if self.wakeable_waits and self.low_level_device:
+            if self.wakeable_waits and self.low_level_device and not self.event_driven:
                 # If a device woke us before, the low level device may still be waiting
                 # until a later time. End its wait now, so it stays at our time.
                 # (if it is not waiting past our time, this has no effect)
