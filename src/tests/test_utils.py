@@ -880,7 +880,7 @@ def wait_for_AUX_ADV_IND_end(transport, packets):
             lastPacket = packets.findLast(packet_filter=('ADV_EXT_IND', 'AUX_ADV_IND'))
             if not auxAdvIndPacket:
                 auxAdvIndPacket = packets.findLast(packet_filter='AUX_ADV_IND')
-            if lastPacket.type == PacketType.ADV_EXT_IND and auxAdvIndPacket:
+            if lastPacket and lastPacket.type == PacketType.ADV_EXT_IND and auxAdvIndPacket:
                 # Calculate end of offset window
                 offsetEnd = (lastPacket.payload['AuxPtr'].auxOffset + 1) * (30 if lastPacket.payload['AuxPtr'].offsetUnits == 0 else 300)
                 # Expected air time of the AUX_ADV_IND packet (assuming no changes from the last one)
@@ -897,7 +897,8 @@ def wait_for_AUX_ADV_IND_end(transport, packets):
         auxAdvIndPacket = None
         simulationTime = transport.get_last_t()
         lastPacket = packets.findLast()
-        if lastPacket.type == PacketType.AUX_ADV_IND and simulationTime < lastPacket.ts + get_packet_air_time(lastPacket) + 150:
+        if (lastPacket and lastPacket.type == PacketType.AUX_ADV_IND and
+                simulationTime < lastPacket.ts + get_packet_air_time(lastPacket) + 150):
             # Success, we can continue
             auxAdvIndPacket = lastPacket
     

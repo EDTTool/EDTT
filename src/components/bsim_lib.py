@@ -25,6 +25,14 @@ PB_MSG_DISCONNECT = 0xFFFF
 PB_MSG_TERMINATE = 0xFFFE
 # The requested time tick has just finished
 PB_MSG_WAIT_END = 0x81
+# The device wants to wait (v2 API, followed by end time and options)
+PB_MSG_WAITV2 = 0x21
+# The device wakes another device (v2 API, followed by its device number)
+PB_MSG_WAKE = 0x03
+# A v2 wait has finished (followed by the time at which it ended)
+PB_MSG_WAITV2_END = 0xA1
+# v2 wait option: another device may end this wait early with PB_MSG_WAKE
+PB_WAITV2_WAKEABLE = 0x1
 
 ## 2G4 Message headers from device to phy ##
 # The device will transmit

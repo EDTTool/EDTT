@@ -18,7 +18,8 @@ import queue
 import struct
 import threading
 
-from components.bsim_lib import ( P2G4_MOD_BLE, P2G4_MOD_BLE2M, P2G4_MSG_TX, P2G4_MSG_TX_END, PB_MSG_DISCONNECT, PB_MSG_WAIT, PB_MSG_WAIT_END, TIME_NEVER,
+from components.bsim_lib import ( P2G4_MOD_BLE, P2G4_MOD_BLE2M, P2G4_MSG_TX, P2G4_MSG_TX_END, PB_MSG_DISCONNECT, PB_MSG_WAIT, PB_MSG_WAIT_END,
+                                  PB_MSG_WAITV2, PB_MSG_WAITV2_END, PB_WAITV2_WAKEABLE, TIME_NEVER,
                                   ch_idx_to_2G4_freq, create_com_folder, create_fifo_if_not_there, test_and_create_lock_file )
 
 class BSimDevice:
@@ -34,22 +35,33 @@ class BSimDevice:
     connected = False
     simulation_time = 0
 
-    command_queue = queue.Queue()
     worker_thread = None
 
-    def __init__(self, device_nbr, sim_id, TraceClass):
+    def __init__(self, device_nbr, sim_id, TraceClass, wake=None):
         self.Trace = TraceClass
 
         self.device_nbr = device_nbr
         self.sim_id = sim_id
+        self.wake = wake
+        self.command_queue = queue.Queue()
 
     def __process_commands(self):
         while self.connected:
-            command, args = self.command_queue.get()
+            if self.wake is None:
+                command, args = self.command_queue.get()
+            else:
+                try:
+                    command, args = self.command_queue.get_nowait()
+                except queue.Empty:
+                    self.__device_waitv2(TIME_NEVER)
+                    continue
+
             if (command == PB_MSG_DISCONNECT):
                 self.__device_disconnect()
             elif (command == PB_MSG_WAIT):
                 self.__device_wait(args[0])
+            elif (command == PB_MSG_WAITV2):
+                self.__device_waitv2(args[0])
             elif (command == P2G4_MSG_TX):
                 self.__device_tx(args[0], args[1], args[2], args[3], args[4])
 
@@ -126,9 +138,16 @@ class BSimDevice:
             os.write(self.ff_dtp, msg)
             self.connected = False
 
-    def disconnect(self):
+    def request_disconnect(self):
         if self.connected:
             self.command_queue.put_nowait((PB_MSG_DISCONNECT, []))
+            if self.wake is not None:
+                self.wake(self.device_nbr)
+
+    def disconnect(self, requested=False):
+        if not requested:
+            self.request_disconnect()
+        if self.worker_thread is not None:
             self.worker_thread.join(1.0)
         self.cleanup()
 
@@ -147,9 +166,29 @@ class BSimDevice:
                 raise Exception("Low level communication with PHY failed; Received invalid response %s" % header)
             self.simulation_time = end_of_wait
 
-    def wait(self, end_of_wait):
+    def __device_waitv2(self, end_of_wait):
+        # Wakeable wait: another device may end it before end_of_wait
+        if self.connected and end_of_wait > self.simulation_time:
+            msg = struct.pack("=IQI", PB_MSG_WAITV2, end_of_wait, PB_WAITV2_WAKEABLE)
+            os.write(self.ff_dtp, msg)
+
+            # wait for reply
+            raw_header = self.__read(self.ff_ptd, 4)
+
+            header, = struct.unpack("=I", raw_header)
+            if header == PB_MSG_DISCONNECT:
+                self.connected = False
+                return
+            elif header != PB_MSG_WAITV2_END:
+                raise Exception("Low level communication with PHY failed; Received invalid response %s" % header)
+            raw_end_time = self.__read(self.ff_ptd, 8)
+            end_time, = struct.unpack("=Q", raw_end_time)
+            self.simulation_time = end_time
+
+    def wait(self, end_of_wait, wakeable=False):
+        # With wakeable set, the EDTT may end the wait early (with a wake)
         if self.connected:
-            self.command_queue.put_nowait((PB_MSG_WAIT, [end_of_wait]))
+            self.command_queue.put_nowait((PB_MSG_WAITV2 if wakeable else PB_MSG_WAIT, [end_of_wait]))
 
     def __device_tx(self, ch_idx, phy, aa, transmit_time, packet_data):
         if self.connected:
@@ -169,6 +208,7 @@ class BSimDevice:
             header, = struct.unpack("=I", raw_header)
             if header == PB_MSG_DISCONNECT:
                 self.connected = False
+                return
             elif header != P2G4_MSG_TX_END:
                 raise Exception("Low level communication with PHY failed; Received invalid response %s" % header)
 
@@ -180,3 +220,5 @@ class BSimDevice:
         # Note: packet_data is expected to include CRC
         if self.connected:
             self.command_queue.put_nowait((P2G4_MSG_TX, [ch_idx, phy, aa, transmit_time, packet_data]))
+            if self.wake is not None:
+                self.wake(self.device_nbr)
