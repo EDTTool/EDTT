@@ -5528,7 +5528,9 @@ def ll_con_cen_bv_27_c(transport, upperTester, lowerTester, trace):
             NOTE: We use a little nasty trick here. Swap the roles of initiator and peer and swap assigned handles...
         """
         initiator.switchRoles();
-        transport.wait(20); # FIXME: Avoid test failure due to Zephyr controller occasionally generating Different Transaction Collision
+        # Give the channel map indication a separate connection event before
+        # asking the peer host to reject the connection parameter request.
+        transport.wait(2 * initiator.prevInterval * 1.25)
         """
             Lower tester requests an update of the connection parameters - sends an LL_CONNECTION_PARAM_REQ...
         """
